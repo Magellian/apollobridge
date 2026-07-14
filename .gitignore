@@ -1,0 +1,11 @@
+# .gitignore
+build/
+*.vst3/
+*.lib
+*.exp
+*.pdb
+__pycache__/
+*.pyc
+dist/*.exe
+.vs/
+cmake-build-*/

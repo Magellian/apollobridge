@@ -1,0 +1,136 @@
+name: Build ApolloBridge
+
+on:
+  push:
+    branches: [ main, develop ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+    inputs:
+      config:
+        description: 'Build configuration'
+        required: true
+        default: 'Release'
+        type: choice
+        options:
+          - Release
+          - Debug
+          - RelWithDebInfo
+
+env:
+  BUILD_TYPE: ${{ github.event.inputs.config || 'Release' }}
+  VST3_SDK_VERSION: v3.7.12
+
+jobs:
+  build-windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+
+    - name: Setup Visual Studio environment
+      uses: microsoft/setup-msbuild@v2
+
+    - name: Cache VST3 SDK
+      id: cache-vst3
+      uses: actions/cache@v4
+      with:
+        path: vst3sdk
+        key: vst3sdk-${{ env.VST3_SDK_VERSION }}
+
+    - name: Install VST3 SDK
+      if: steps.cache-vst3.outputs.cache-hit != 'true'
+      shell: pwsh
+      run: |
+        git clone --depth 1 --branch $env:VST3_SDK_VERSION `
+          https://github.com/steinbergmedia/vst3sdk.git vst3sdk
+        cd vst3sdk
+        git submodule update --init --depth 1
+
+    - name: Configure CMake
+      shell: pwsh
+      run: |
+        cmake -B build -G "Visual Studio 17 2022" `
+          -DCMAKE_BUILD_TYPE=$env:BUILD_TYPE
+
+    - name: Build
+      shell: pwsh
+      run: |
+        cmake --build build --config $env:BUILD_TYPE --parallel
+
+    - name: Prepare artifacts
+      shell: pwsh
+      run: |
+        $vst3Dir = "build\VST3\ApolloBridge.vst3"
+        if (Test-Path $vst3Dir) {
+          Compress-Archive -Path $vst3Dir -DestinationPath "ApolloBridge-v$($env:GITHUB_REF_NAME -replace '^v','')-$env:BUILD_TYPE.zip"
+        }
+
+    - name: Upload VST3 artifact
+      uses: actions/upload-artifact@v4
+      with:
+        name: ApolloBridge-vst3-${{ env.BUILD_TYPE }}
+        path: build/VST3/ApolloBridge.vst3/
+        if-no-files-found: error
+
+    - name: Run VST3 validator
+      shell: pwsh
+      run: |
+        $validator = "build\$env:BUILD_TYPE\validator.exe"
+        $vst3 = "build\VST3\ApolloBridge.vst3"
+        if (Test-Path $validator) {
+          & $validator $vst3
+        } else {
+          Write-Warning "Validator not found — skipping validation"
+        }
+
+  package:
+    needs: build-windows
+    runs-on: windows-2022
+    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 15
+
+    steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+
+    - name: Download VST3 build
+      uses: actions/download-artifact@v4
+      with:
+        name: ApolloBridge-vst3-Release
+        path: dist/apollobridge/ApolloBridge.vst3/
+
+    - name: Download CLI tools
+      run: |
+        copy apollo-bridge-cli.py dist/apollobridge/
+
+    - name: Build NSIS installer
+      shell: pwsh
+      run: |
+        # Install NSIS
+        choco install nsis -y
+        $env:Path += ";C:\Program Files (x86)\NSIS"
+        cd dist
+        makensis apollobridge-setup.nsi
+
+    - name: Upload installer
+      uses: actions/upload-artifact@v4
+      with:
+        name: ApolloBridge-Setup
+        path: dist/ApolloBridge_*.exe
+
+    - name: Create Release
+      uses: softprops/action-gh-release@v2
+      if: startsWith(github.ref, 'refs/tags/v')
+      with:
+        files: |
+          dist/ApolloBridge_*.exe
+          LICENSE.txt
+        generate_release_notes: true
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

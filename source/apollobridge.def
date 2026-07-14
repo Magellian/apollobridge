@@ -1,0 +1,4 @@
+EXPORTS
+    InitModule
+    DeinitModule
+    GetPluginFactory
